@@ -1,0 +1,7 @@
+node_modules/
+out/
+.vscode-test/
+demo/*.duckdb
+demo/*.wal
+*.vsix
+.DS_Store

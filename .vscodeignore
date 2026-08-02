@@ -1,0 +1,9 @@
+.vscode/**
+.vscode-test/**
+src/**
+out/test/**
+scripts/**
+demo/**
+.gitignore
+.vscode-test.mjs
+tsconfig.json

@@ -1,0 +1,55 @@
+{
+  "name": "duckdb-preview",
+  "displayName": "DuckDB Preview",
+  "description": "Browse and preview tables in local DuckDB database files.",
+  "version": "0.0.2",
+  "publisher": "local",
+  "license": "MIT",
+  "private": true,
+  "type": "commonjs",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCustomEditor:duckdbPreview.editor"
+  ],
+  "main": "./out/extension.js",
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "check-types": "tsc -p . --noEmit",
+    "pretest": "npm run compile",
+    "test": "vscode-test",
+    "create-demo": "node scripts/create-demo.mjs",
+    "preview": "npm run create-demo && npm run compile && code --new-window --extensionDevelopmentPath=\"$PWD\" \"$PWD/demo\""
+  },
+  "dependencies": {
+    "@duckdb/node-api": "^1.5.5-r.2"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.20.1",
+    "@types/vscode": "1.100.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.1.0",
+    "typescript": "^5.9.3"
+  },
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "duckdbPreview.editor",
+        "displayName": "DuckDB Preview",
+        "selector": [
+          {
+            "filenamePattern": "*.duckdb"
+          }
+        ],
+        "priority": "default"
+      }
+    ]
+  }
+}
