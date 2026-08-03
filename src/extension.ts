@@ -9,6 +9,378 @@ import {
 
 const EDITOR_ID = 'duckdbPreview.editor';
 
+type PreviewNode = ScalarNode | StructNode | ListNode;
+
+interface ScalarNode {
+  kind: 'scalar';
+  name: string;
+  sourceColumn?: number;
+}
+
+interface StructNode {
+  kind: 'struct';
+  name: string;
+  fields: PreviewNode[];
+  sourceColumn?: number;
+}
+
+interface ListNode {
+  kind: 'list';
+  name: string;
+  element: PreviewNode;
+  sourceColumn?: number;
+}
+
+export interface PreviewLayoutCell {
+  kind: 'value' | 'null' | 'empty';
+  value?: unknown;
+  colSpan: number;
+  rowSpan: number;
+}
+
+export interface PreviewLayoutHeaderCell {
+  name: string;
+  row: number;
+  column: number;
+  colSpan: number;
+  rowSpan: number;
+  repeated: boolean;
+}
+
+export interface PreviewLayout {
+  columnCount: number;
+  headerRows: PreviewLayoutHeaderCell[][];
+  rows: Array<{ cells: PreviewLayoutCell[] }>;
+}
+
+interface InternalCell {
+  id: number;
+  kind: 'value' | 'null' | 'empty';
+  value?: unknown;
+}
+
+interface InternalLayout {
+  width: number;
+  height: number;
+  rows: InternalCell[][];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function inferNode(
+  name: string,
+  values: unknown[],
+  sourceColumn?: number
+): PreviewNode {
+  const arrays = values.filter((value): value is unknown[] => Array.isArray(value));
+  if (arrays.length > 0) {
+    return {
+      kind: 'list',
+      name,
+      sourceColumn,
+      element: inferNode('', arrays.flatMap((value) => value))
+    };
+  }
+
+  const records = values.filter(isRecord);
+  if (records.length > 0) {
+    const names = [...new Set(records.flatMap((record) => Object.keys(record)))];
+    return {
+      kind: 'struct',
+      name,
+      sourceColumn,
+      fields: names.map((fieldName) => inferNode(
+        fieldName,
+        records.map((record) => record[fieldName])
+      ))
+    };
+  }
+
+  return { kind: 'scalar', name, sourceColumn };
+}
+
+function buildSchema(columns: string[], rows: unknown[][]): StructNode {
+  const root: StructNode = { kind: 'struct', name: '', fields: [] };
+
+  columns.forEach((column, sourceColumn) => {
+    const parts = column.split('.');
+    let parent = root;
+    parts.forEach((part, partIndex) => {
+      const isLeaf = partIndex === parts.length - 1;
+      if (isLeaf) {
+        parent.fields.push(inferNode(
+          part,
+          rows.map((row) => row[sourceColumn]),
+          sourceColumn
+        ));
+        return;
+      }
+
+      let child = parent.fields.find(
+        (field): field is StructNode => field.name === part && field.kind === 'struct'
+      );
+      if (!child) {
+        child = { kind: 'struct', name: part, fields: [] };
+        parent.fields.push(child);
+      }
+      parent = child;
+    });
+  });
+
+  return root;
+}
+
+function nodeWidth(node: PreviewNode): number {
+  if (node.kind === 'struct') {
+    return Math.max(1, node.fields.reduce((sum, field) => sum + nodeWidth(field), 0));
+  }
+  if (node.kind === 'list') {
+    return nodeWidth(node.element);
+  }
+  return 1;
+}
+
+function materializeRootValue(node: PreviewNode, row: unknown[]): unknown {
+  if (node.sourceColumn !== undefined) {
+    return row[node.sourceColumn];
+  }
+  if (node.kind !== 'struct') {
+    return undefined;
+  }
+
+  const value: Record<string, unknown> = {};
+  node.fields.forEach((field) => {
+    value[field.name] = materializeRootValue(field, row);
+  });
+  return value;
+}
+
+interface HeaderNode {
+  kind: 'scalar' | 'struct';
+  name: string;
+  repeated: boolean;
+  fields?: HeaderNode[];
+}
+
+function headerShape(node: PreviewNode, displayName?: string): HeaderNode {
+  const name = displayName === undefined ? node.name : displayName;
+  if (node.kind === 'list') {
+    return { ...headerShape(node.element, name), repeated: true };
+  }
+  if (node.kind === 'struct') {
+    return {
+      kind: 'struct',
+      name,
+      repeated: false,
+      fields: node.fields.map((field) => headerShape(field))
+    };
+  }
+  return { kind: 'scalar', name, repeated: false };
+}
+
+function headerWidth(node: HeaderNode): number {
+  return node.kind === 'struct'
+    ? (node.fields ?? []).reduce((sum, field) => sum + headerWidth(field), 0)
+    : 1;
+}
+
+function headerDepth(node: HeaderNode): number {
+  return node.kind === 'struct' && node.fields && node.fields.length > 0
+    ? 1 + Math.max(...node.fields.map((field) => headerDepth(field)))
+    : 1;
+}
+
+function collectHeaderCells(
+  node: HeaderNode,
+  row: number,
+  depth: number,
+  column: number,
+  cells: PreviewLayoutHeaderCell[]
+): void {
+  const colSpan = headerWidth(node);
+  if (node.kind === 'struct') {
+    cells.push({ name: node.name, row, column, colSpan, rowSpan: 1, repeated: node.repeated });
+    let childColumn = column;
+    (node.fields ?? []).forEach((child) => {
+      collectHeaderCells(child, row + 1, depth, childColumn, cells);
+      childColumn += headerWidth(child);
+    });
+    return;
+  }
+
+  cells.push({
+    name: node.name,
+    row,
+    column,
+    colSpan: 1,
+    rowSpan: depth - row + 1,
+    repeated: node.repeated
+  });
+}
+
+function buildHeaderRows(fields: PreviewNode[]): PreviewLayoutHeaderCell[][] {
+  const shape = fields.map((field) => headerShape(field));
+  if (shape.length === 0) {
+    return [];
+  }
+
+  const depth = Math.max(...shape.map((field) => headerDepth(field)));
+  const cells: PreviewLayoutHeaderCell[] = [];
+  let column = 1;
+  shape.forEach((field) => {
+    collectHeaderCells(field, 1, depth, column, cells);
+    column += headerWidth(field);
+  });
+
+  const rows = Array.from({ length: depth }, () => [] as PreviewLayoutHeaderCell[]);
+  cells.forEach((cell) => rows[cell.row - 1].push(cell));
+  return rows;
+}
+
+function alignLayouts(children: InternalLayout[]): InternalLayout {
+  const height = Math.max(...children.map((child) => child.height), 1);
+  const rows = Array.from({ length: height }, (_, rowIndex) => children.flatMap((child) =>
+    child.rows[rowIndex] || child.rows[child.rows.length - 1]
+  ));
+  return {
+    width: children.reduce((sum, child) => sum + child.width, 0),
+    height,
+    rows
+  };
+}
+
+function valueAt(value: unknown, name: string): unknown {
+  return isRecord(value) ? value[name] : undefined;
+}
+
+function layoutNode(
+  node: PreviewNode,
+  value: unknown,
+  createCell: (kind: InternalCell['kind'], value?: unknown) => InternalCell
+): InternalLayout {
+  if (node.kind === 'scalar') {
+    return { width: 1, height: 1, rows: [[createCell(value === null || value === undefined ? 'null' : 'value', value)]] };
+  }
+
+  if (node.kind === 'list') {
+    if (value === null || value === undefined) {
+      const cell = createCell('null');
+      return { width: nodeWidth(node), height: 1, rows: [Array(nodeWidth(node)).fill(cell)] };
+    }
+    if (!Array.isArray(value) || value.length === 0) {
+      const cell = createCell('empty');
+      return { width: nodeWidth(node), height: 1, rows: [Array(nodeWidth(node)).fill(cell)] };
+    }
+
+    const items = value.map((item) => layoutNode(node.element, item, createCell));
+    return {
+      width: nodeWidth(node),
+      height: items.reduce((sum, item) => sum + item.height, 0),
+      rows: items.flatMap((item) => item.rows)
+    };
+  }
+
+  return alignLayouts(node.fields.map((field) => layoutNode(
+    field,
+    valueAt(value, field.name),
+    createCell
+  )));
+}
+
+function materializeCells(layout: InternalLayout): Array<{ cells: PreviewLayoutCell[] }> {
+  const cells = new Map<number, {
+    cell: InternalCell;
+    startRow: number;
+    startColumn: number;
+    endRow: number;
+    endColumn: number;
+  }>();
+
+  layout.rows.forEach((row, rowIndex) => row.forEach((cell, columnIndex) => {
+    const existing = cells.get(cell.id);
+    if (existing) {
+      existing.endRow = rowIndex;
+      existing.endColumn = columnIndex;
+    } else {
+      cells.set(cell.id, {
+        cell,
+        startRow: rowIndex,
+        startColumn: columnIndex,
+        endRow: rowIndex,
+        endColumn: columnIndex
+      });
+    }
+  }));
+
+  return layout.rows.map((row, rowIndex) => {
+    const result: PreviewLayoutCell[] = [];
+    let column = 0;
+    while (column < row.length) {
+      const cell = cells.get(row[column].id);
+      if (!cell) {
+        throw new Error('Invalid preview layout: missing cell owner.');
+      }
+      if (cell.startRow === rowIndex && cell.startColumn === column) {
+        result.push({
+          kind: cell.cell.kind,
+          value: cell.cell.value,
+          colSpan: cell.endColumn - cell.startColumn + 1,
+          rowSpan: cell.endRow - cell.startRow + 1
+        });
+      }
+      column = cell.endColumn + 1;
+    }
+    return { cells: result };
+  });
+}
+
+export function layoutPreview(columns: string[], rows: unknown[][]): PreviewLayout {
+  const schema = buildSchema(columns, rows);
+  let nextCellId = 0;
+  const createCell = (kind: InternalCell['kind'], value?: unknown): InternalCell => ({
+    id: nextCellId++,
+    kind,
+    value
+  });
+
+  const dataRows = rows.flatMap((row) => {
+    const fields = schema.fields.map((field) => layoutNode(
+      field,
+      materializeRootValue(field, row),
+      createCell
+    ));
+    return materializeCells(alignLayouts(fields));
+  });
+
+  return {
+    columnCount: schema.fields.reduce((sum, field) => sum + nodeWidth(field), 0),
+    headerRows: buildHeaderRows(schema.fields),
+    rows: dataRows
+  };
+}
+
+export function renderPreviewTable(layout: PreviewLayout): string {
+  const headers = layout.headerRows.map((row) => `<tr>${row.map((cell) => {
+    const icon = cell.repeated
+      ? '<svg class="repeat-icon" viewBox="0 0 12 10" role="img" aria-label="one-to-many"><title>one-to-many</title><path d="M1 5h4M5 5l5-3M5 5h5M5 5l5 3"></path></svg>'
+      : '';
+    return `<th colspan="${cell.colSpan}" rowspan="${cell.rowSpan}">${escapeHtml(cell.name || 'value')}${icon}</th>`;
+  }).join('')}</tr>`).join('');
+  const rows = layout.rows.map((row) => `<tr>${row.cells.map((cell) => {
+    const content = cell.kind === 'null'
+      ? '<span class="null">NULL</span>'
+      : cell.kind === 'empty'
+        ? '<span class="null">EMPTY</span>'
+        : escapeHtml(formatValue(cell.value));
+    const rowSpan = cell.rowSpan > 1 ? ` rowspan="${cell.rowSpan}"` : '';
+    const colSpan = cell.colSpan > 1 ? ` colspan="${cell.colSpan}"` : '';
+    return `<td${rowSpan}${colSpan}>${content}</td>`;
+  }).join('')}</tr>`).join('');
+  return `<table><thead>${headers}</thead><tbody>${rows}</tbody></table>`;
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.window.registerCustomEditorProvider(
@@ -241,6 +613,7 @@ class DuckDBPreviewEditor {
     table { border-collapse: collapse; min-width: 100%; font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); }
     th, td { border-right: 1px solid var(--vscode-panel-border); border-bottom: 1px solid var(--vscode-panel-border); padding: 4px 8px; text-align: left; white-space: pre; max-width: 480px; overflow: hidden; text-overflow: ellipsis; }
     th { position: sticky; top: 0; z-index: 1; color: var(--vscode-editor-foreground); background: var(--vscode-editorGroupHeader-tabsBackground); }
+    .repeat-icon { width: .8em; height: .8em; margin-left: .25em; vertical-align: -.08em; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
     tr:last-child td { border-bottom: 0; }
     th:last-child, td:last-child { border-right: 0; }
     .null { color: var(--vscode-descriptionForeground); font-style: italic; }
@@ -307,17 +680,8 @@ class DuckDBPreviewEditor {
       return '';
     }
 
-    const headers = this.preview.columns
-      .map((column) => `<th>${escapeHtml(column)}</th>`)
-      .join('');
-    const rows = this.preview.rows.map((row) => `<tr>${row.map((value) => {
-      if (value === null) {
-        return '<td class="null">NULL</td>';
-      }
-      return `<td title="${escapeHtml(formatValue(value))}">${escapeHtml(formatValue(value))}</td>`;
-    }).join('')}</tr>`).join('');
-
-    return `<div class="table-wrap"><table><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table></div>`;
+    const layout = layoutPreview(this.preview.columns, this.preview.rows);
+    return `<div class="table-wrap">${renderPreviewTable(layout)}</div>`;
   }
 }
 

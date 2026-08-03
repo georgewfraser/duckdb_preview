@@ -25,7 +25,8 @@
     "pretest": "npm run compile",
     "test": "vscode-test",
     "create-demo": "node scripts/create-demo.mjs",
-    "preview": "npm run create-demo && npm run compile && code --new-window --extensionDevelopmentPath=\"$PWD\" \"$PWD/demo\""
+    "dev": "code --new-window --extensionDevelopmentPath=\"$PWD\" \"$PWD/demo\"",
+    "preview": "npm run create-demo && npm run compile && npm run dev"
   },
   "dependencies": {
     "@duckdb/node-api": "^1.5.5-r.2"

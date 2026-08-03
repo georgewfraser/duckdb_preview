@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nested and repeated table preview</title>
+  <style>
+    .table-scroll { overflow-x: auto; }
+    table { border-collapse: collapse; }
+    th, td {
+      border: 1px solid #999;
+      padding: .35rem .5rem;
+      text-align: left;
+      vertical-align: top;
+    }
+    .null { color: #666; }
+    .repeat-icon {
+      width: .8em;
+      height: .8em;
+      margin-left: .25em;
+      vertical-align: -.08em;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+  </style>
+</head>
+<body>
+  <h1>Nested and repeated table preview</h1>
+  <p>Each example is rendered as a separate plain table. Structs create grouped columns; lists contribute physical rows within their columns.</p>
+  <div id="previews"></div>
+
+  <script>
+    const scalar = (name, type) => ({ kind: 'scalar', name, type });
+    const struct = (name, fields) => ({ kind: 'struct', name, fields });
+    const list = (name, element) => ({ kind: 'list', name, element });
+
+    const scenarios = [
+      {
+        title: 'Flat scalar columns',
+        description: 'Baseline: ordinary fields still render as ordinary table cells.',
+        fields: [scalar('id', 'INTEGER'), scalar('name', 'VARCHAR'), scalar('active', 'BOOLEAN')],
+        rows: [
+          { id: 1, name: 'Ada', active: true },
+          { id: 2, name: 'Grace', active: false }
+        ]
+      },
+      {
+        title: 'Structs and nested structs',
+        description: 'Struct depth creates header depth; the value is spread across leaf columns.',
+        fields: [
+          scalar('id', 'INTEGER'),
+          struct('user', [
+            scalar('name', 'VARCHAR'),
+            struct('address', [scalar('city', 'VARCHAR'), scalar('country', 'VARCHAR')])
+          ])
+        ],
+        rows: [
+          { id: 1, user: { name: 'Ada', address: { city: 'London', country: 'UK' } } },
+          { id: 2, user: { name: 'Grace', address: { city: 'New York', country: 'US' } } }
+        ]
+      },
+      {
+        title: 'List of scalars',
+        description: 'A scalar list has one header leaf and one physical row per value.',
+        fields: [scalar('id', 'INTEGER'), list('tags', scalar('', 'VARCHAR'))],
+        rows: [
+          { id: 1, tags: ['language', 'compiler', 'pioneer'] },
+          { id: 2, tags: [] },
+          { id: 3, tags: null }
+        ]
+      },
+      {
+        title: 'List of structs',
+        description: 'Each struct in the list gets a row under the list header; surrounding fields span the rows belonging to the same source row.',
+        fields: [
+          scalar('order_id', 'INTEGER'),
+          list('items', struct('', [
+            scalar('sku', 'VARCHAR'),
+            scalar('quantity', 'INTEGER'),
+            scalar('price', 'DECIMAL')
+          ]))
+        ],
+        rows: [
+          { order_id: 1001, items: [
+            { sku: 'DUCK-1', quantity: 2, price: 12.5 },
+            { sku: 'DUCK-2', quantity: 1, price: 32 }
+          ] },
+          { order_id: 1002, items: [{ sku: 'DUCK-3', quantity: 4, price: 8.75 }] },
+          { order_id: 1003, items: [] }
+        ]
+      },
+      {
+        title: 'Struct containing lists',
+        description: 'A struct can contain scalar fields, a list of scalars, and a list of structs.',
+        fields: [
+          scalar('id', 'INTEGER'),
+          struct('profile', [
+            scalar('display_name', 'VARCHAR'),
+            list('roles', scalar('', 'VARCHAR')),
+            list('devices', struct('', [scalar('kind', 'VARCHAR'), scalar('last_seen', 'DATE')]))
+          ])
+        ],
+        rows: [
+          { id: 1, profile: {
+            display_name: 'Ada', roles: ['admin', 'author'],
+            devices: [{ kind: 'laptop', last_seen: '2026-01-04' }, { kind: 'tablet', last_seen: '2026-01-02' }]
+          } },
+          { id: 2, profile: { display_name: 'Grace', roles: ['viewer'], devices: [] } }
+        ]
+      },
+      {
+        title: 'List of lists',
+        description: 'Nested lists contribute rows recursively within the same table column.',
+        fields: [
+          scalar('id', 'INTEGER'),
+          list('matrix', list('', scalar('', 'INTEGER')))
+        ],
+        rows: [
+          { id: 1, matrix: [[1, 2, 3], [4, 5], []] },
+          { id: 2, matrix: [[10], [20, 30]] },
+          { id: 3, matrix: null }
+        ]
+      },
+      {
+        title: 'Deep arbitrary combination',
+        description: 'List<struct<struct, list<struct<list>>>> demonstrates recursive repetition inside a repeated struct.',
+        fields: [
+          scalar('account_id', 'INTEGER'),
+          list('sessions', struct('', [
+            scalar('session_id', 'VARCHAR'),
+            struct('agent', [scalar('browser', 'VARCHAR'), scalar('version', 'VARCHAR')]),
+            list('events', struct('', [
+              scalar('at', 'TIMESTAMP'),
+              scalar('action', 'VARCHAR'),
+              list('labels', scalar('', 'VARCHAR'))
+            ]))
+          ])),
+          struct('metrics', [
+            list('daily', scalar('', 'DOUBLE')),
+            list('percentiles', struct('', [scalar('p', 'INTEGER'), scalar('value', 'DOUBLE')]))
+          ])
+        ],
+        rows: [
+          { account_id: 7, sessions: [
+            { session_id: 's-01', agent: { browser: 'Firefox', version: '123' }, events: [
+              { at: '09:00', action: 'open', labels: ['landing', 'new'] },
+              { at: '09:02', action: 'click', labels: [] }
+            ] },
+            { session_id: 's-02', agent: { browser: 'Safari', version: '17' }, events: [] }
+          ], metrics: {
+            daily: [1.2, 2.4, 1.9],
+            percentiles: [{ p: 50, value: 1.7 }, { p: 95, value: 2.8 }]
+          } },
+          { account_id: 8, sessions: [], metrics: { daily: null, percentiles: null } }
+        ]
+      }
+    ];
+
+    const previews = document.getElementById('previews');
+
+    function escapeHtml(value) {
+      return String(value)
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
+    }
+
+    // Lists are transparent in the outer header. Their values are rendered
+    // recursively in the corresponding table cell below.
+    function headerNode(node, displayName) {
+      const name = displayName === undefined ? node.name : displayName;
+      if (node.kind === 'list') {
+        return { ...headerNode(node.element, name), repeated: true };
+      }
+      if (node.kind === 'struct') {
+        return {
+          kind: 'struct', name, repeated: false,
+          children: node.fields.map(child => headerNode(child))
+        };
+      }
+      return { kind: 'scalar', name, repeated: false };
+    }
+
+    function leafCount(node) {
+      return node.kind === 'struct'
+        ? node.children.reduce((sum, child) => sum + leafCount(child), 0)
+        : 1;
+    }
+
+    function headerDepth(node) {
+      return node.kind === 'struct'
+        ? 1 + Math.max(...node.children.map(headerDepth))
+        : 1;
+    }
+
+    function collectHeaderCells(node, row, depth, cells) {
+      if (node.kind === 'struct') {
+        cells.push({ node, row, colSpan: leafCount(node), rowSpan: 1 });
+        node.children.forEach(child => collectHeaderCells(child, row + 1, depth, cells));
+      } else {
+        cells.push({ node, row, colSpan: 1, rowSpan: depth - row + 1 });
+      }
+    }
+
+    function renderHeaderRows(fields) {
+      const shape = fields.map(node => headerNode(node));
+      const depth = Math.max(...shape.map(headerDepth));
+      const cells = [];
+      shape.forEach(node => collectHeaderCells(node, 1, depth, cells));
+      const rows = Array.from({ length: depth }, () => []);
+      cells.forEach(cell => rows[cell.row - 1].push(cell));
+      return '<thead>' + rows.map(row => '<tr>' + row.map(cell => {
+        const name = cell.node.name || 'value';
+        const icon = cell.node.repeated
+          ? '<svg class="repeat-icon" viewBox="0 0 12 10" role="img" aria-label="one-to-many"><title>one-to-many</title><path d="M1 5h4M5 5l5-3M5 5h5M5 5l5 3"></path></svg>'
+          : '';
+        return `<th colspan="${cell.colSpan}" rowspan="${cell.rowSpan}">${escapeHtml(name)}${icon}</th>`;
+      }).join('') + '</tr>').join('') + '</thead>';
+    }
+
+    function valueAt(value, name) {
+      return value && typeof value === 'object' ? value[name] : undefined;
+    }
+
+    function formatScalar(value) {
+      if (value === null || value === undefined) return '<span class="null">NULL</span>';
+      if (typeof value === 'boolean') return value ? 'true' : 'false';
+      return escapeHtml(value);
+    }
+
+    let nextCellId = 0;
+
+    function newCell(html) {
+      return { id: nextCellId++, html };
+    }
+
+    function listWidth(node) {
+      return leafCount(headerNode(node));
+    }
+
+    function alignChildren(children) {
+      const height = Math.max(...children.map(child => child.rows.length));
+      const rows = Array.from({ length: height }, (_, rowIndex) => {
+        return children.flatMap(child => {
+          // Reuse the last row's cell owners when this child is shorter. The
+          // final HTML pass will turn that reuse into a rowspan.
+          return child.rows[rowIndex] || child.rows[child.rows.length - 1];
+        });
+      });
+      return { width: children.reduce((sum, child) => sum + child.width, 0), height, rows };
+    }
+
+    // Each node produces a rectangular matrix of cell owners. Lists stack
+    // item matrices vertically; structs align child matrices horizontally.
+    function layoutNode(node, value) {
+      if (node.kind === 'scalar') {
+        return { width: 1, height: 1, rows: [[newCell(formatScalar(value))]] };
+      }
+
+      if (node.kind === 'list') {
+        if (value === null || value === undefined) {
+          const cell = newCell('<span class="null">NULL</span>');
+          return { width: listWidth(node), height: 1, rows: [Array(listWidth(node)).fill(cell)] };
+        }
+        if (!Array.isArray(value) || value.length === 0) {
+          const cell = newCell('<span class="null">EMPTY</span>');
+          return { width: listWidth(node), height: 1, rows: [Array(listWidth(node)).fill(cell)] };
+        }
+        const items = value.map(item => layoutNode(node.element, item));
+        return {
+          width: listWidth(node),
+          height: items.reduce((sum, item) => sum + item.height, 0),
+          rows: items.flatMap(item => item.rows)
+        };
+      }
+
+      const children = node.fields.map(child => {
+        const layout = layoutNode(child, valueAt(value, child.name));
+        return { width: layout.width, rows: layout.rows };
+      });
+      return alignChildren(children);
+    }
+
+    function renderRows(rows) {
+      const cells = new Map();
+      rows.forEach((row, rowIndex) => row.forEach((cell, columnIndex) => {
+        const existing = cells.get(cell.id);
+        if (existing) {
+          existing.endRow = rowIndex;
+          existing.endColumn = columnIndex;
+        } else {
+          cells.set(cell.id, {
+            cell, startRow: rowIndex, startColumn: columnIndex,
+            endRow: rowIndex, endColumn: columnIndex
+          });
+        }
+      }));
+
+      return rows.map((row, rowIndex) => {
+        let html = '';
+        let column = 0;
+        while (column < row.length) {
+          const cell = cells.get(row[column].id);
+          if (cell.startRow === rowIndex && cell.startColumn === column) {
+            const rowSpan = cell.endRow - cell.startRow + 1;
+            const colSpan = cell.endColumn - cell.startColumn + 1;
+            const rowAttribute = rowSpan > 1 ? ` rowspan="${rowSpan}"` : '';
+            const columnAttribute = colSpan > 1 ? ` colspan="${colSpan}"` : '';
+            html += `<td${rowAttribute}${columnAttribute}>${cell.cell.html}</td>`;
+          }
+          // This also skips a cell covered by a rowspan that started above.
+          column = cell.endColumn + 1;
+        }
+        return `<tr>${html}</tr>`;
+      }).join('');
+    }
+
+    function renderDataRows(fields, row) {
+      const children = fields.map(field => {
+        const layout = layoutNode(field, row[field.name]);
+        return { width: layout.width, rows: layout.rows };
+      });
+      return renderRows(alignChildren(children).rows);
+    }
+
+    function schemaText(node, indent = 0) {
+      const prefix = ' '.repeat(indent);
+      const name = node.name || (node.kind === 'struct' ? 'item' : 'value');
+      if (node.kind === 'scalar') return `${prefix}${name}: ${node.type}`;
+      if (node.kind === 'list') return `${prefix}${name}: LIST\n${schemaText(node.element, indent + 2)}`;
+      return `${prefix}${name}: STRUCT\n${node.fields.map(child => schemaText(child, indent + 2)).join('\n')}`;
+    }
+
+    function renderTable(scenario) {
+      const rows = scenario.rows.map(row => renderDataRows(scenario.fields, row)).join('');
+      const schema = scenario.fields.map(field => schemaText(field)).join('\n');
+      return `<section><h2>${escapeHtml(scenario.title)}</h2><p>${escapeHtml(scenario.description)}</p><pre>${escapeHtml(schema)}</pre><div class="table-scroll"><table>${renderHeaderRows(scenario.fields)}<tbody>${rows}</tbody></table></div></section>`;
+    }
+
+    previews.innerHTML = scenarios.map(renderTable).join('');
+  </script>
+</body>
+</html>

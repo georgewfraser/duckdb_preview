@@ -93,7 +93,10 @@ async function describeTable(
 }
 
 function isStructType(type: string): boolean {
-  return /^STRUCT\s*\(/i.test(type.trim());
+  const normalized = type.trim();
+  // A list of structs is reported as STRUCT(...)[]; only the bare STRUCT
+  // should be recursively projected into leaf columns.
+  return /^STRUCT\s*\(/i.test(normalized) && !/\]\s*$/.test(normalized);
 }
 
 async function describeStruct(
